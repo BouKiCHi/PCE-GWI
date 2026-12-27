@@ -7,22 +7,29 @@
 `driver.asm` を変更した場合は、PCEAS 3.21（互換アセンブラー）で次のようにビルドします。
 
 ```shell
+python tools/generate_player_font.py
 pceas -raw driver.asm
+pceas -raw player.asm
 ```
 
-バンク0の8 KiBの `driver.pce` が生成されます。アセンブラーそのものは付属しません。
+バンク0の8 KiBの `driver.pce` と、画面用バンクを含む16 KiBの `player.pce` が生成されます。
+両方ともコンパイラ用のROMテンプレートです。
+`player.asm` は `driver.asm` を参照しているため、演奏ドライバーを変更した場合は両方を再ビルドします。
+`player_font.inc` は自作の8×8フォントから生成したタイルデータです。
+アセンブラーそのものは付属しません。
 
 ## サンプルとテスト
 
 Windowsでは `build-demo.bat` でテスト用GWIを一括コンパイルし、PCMの合成テスト音を生成してPythonテストを実行できます。
+自動再生の回帰テストに使うため、PCEは `--auto-start` を指定して作成します。
 
 その他の環境や個別テストでは、次のコマンドを使用します。
 
 ```shell
-python gwi2pce.py tests/test-six.gwi -o output/test-six
+python gwi2pce.py tests/test-six.gwi -o output/test-six --auto-start
 python tests/make_pcm_fixture.py
-python gwi2pce.py output/pcm-probe/test-pcm.gwi
-python gwi2pce.py output/pcm-probe/test-mixed.gwi
+python gwi2pce.py output/pcm-probe/test-pcm.gwi --auto-start
+python gwi2pce.py output/pcm-probe/test-mixed.gwi --auto-start
 python -m unittest -v tests.test_gwi2pce
 ```
 
@@ -58,7 +65,17 @@ python tests/make_trace_test.py output/test-six.csv output/test-six.lua
 python tests/test_rom.py "path/to/MesenCore.dll" --rom output/test-six.pce --script output/test-six.lua
 ```
 
-出力先の独立したテスト設定を利用します。テスト終了時に `ROM_PASS` と表示されれば成功です。
+出力先の独立したテスト設定を利用します。
+テスト終了時に `ROM_PASS` と表示されれば成功です。
+PCEプレイヤーの画面用タイル、経過時間、終了時の時計停止、繰り上がりも検証できます。
+
+```shell
+python tests/test_rom.py "path/to/MesenCore.dll" --rom output/test-six.pce --script tests/test-player.lua
+python tests/test_rom.py "path/to/MesenCore.dll" --rom output/test-loop.pce --script tests/test-player-clock.lua
+python gwi2pce.py tests/test-six.gwi -o output/test-six-manual
+python tests/test_rom.py "path/to/MesenCore.dll" --rom output/test-six-manual.pce --script tests/test-player-controls.lua
+python tests/test_rom.py "path/to/MesenCore.dll" --rom output/pcm-probe/test-pcm.pce --script tests/test-player-pcm-pause.lua
+```
 PCM用の合成テストは、生成されたDDAサンプルの全数とタイマー間隔を別に検証できます。
 
 ```shell

@@ -25,6 +25,46 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(t[8+1][5],15)
         self.assertEqual(p[:0x7ff],DRIVER[:0x7ff])
         self.assertEqual(p[0x1ff6:0x2000],DRIVER[0x1ff6:])
+    def test_player_template(self):
+        player=(ROOT/"player.pce").read_bytes()
+        source=(FIXTURES/"test-six.gwi").read_text(encoding="utf-8-sig")
+        p,h,t,tempo,title=compile_gwi(source,DRIVER,player=player)
+        plain,h0,t0,tempo0,title0=compile_gwi(source,DRIVER)
+        self.assertEqual((h,t,tempo,title),(h0,t0,tempo0,title0))
+        self.assertEqual(p[:0x700],plain[:0x700])
+        self.assertEqual(p[0x7ff:0x1ff8],plain[0x7ff:0x1ff8])
+        self.assertEqual(p[0x1ffa:0x1ffe],plain[0x1ffa:0x1ffe])
+        self.assertEqual(struct.unpack_from("<H",p,0x1ff8)[0],0xe720)
+        self.assertEqual(p[0x2000:0x4000],plain[0x2000:0x4000])
+        self.assertEqual(p[0x7fe],2)
+        self.assertEqual(struct.unpack_from("<H",p,0x1ffe)[0],0xe700)
+        self.assertEqual(p[0x5fc0:0x5fdd],b"SIX CHANNEL TEST".ljust(29,b"\x00"))
+        self.assertEqual(p[0x5fe0],0)
+        auto,h_auto,t_auto,_,_=compile_gwi(source,DRIVER,player=player,autostart=True)
+        self.assertEqual(auto[0x5fe0],1)
+        self.assertEqual((h_auto,t_auto),(h,t))
+        with self.assertRaises(CompileError):
+            compile_gwi(source,DRIVER,player=b"invalid")
+    def test_player_bank_limit(self):
+        player=(ROOT/"player.pce").read_bytes()
+        rom=DRIVER+bytes((MAX_BANKS-2)*BANK_SIZE)
+        pce=attach_player(rom,DRIVER,player,"MAX")
+        self.assertEqual(len(pce),MAX_BANKS*BANK_SIZE)
+        self.assertEqual(pce[0x7fe],MAX_BANKS-1)
+        with self.assertRaisesRegex(CompileError,"--no-player"):
+            attach_player(rom+bytes(BANK_SIZE),DRIVER,player,"TOO BIG")
+    def test_player_title(self):
+        self.assertEqual(display_title("Example"),b"EXAMPLE")
+        self.assertEqual(display_title("X"*40),b"X"*28)
+        self.assertEqual(display_title("\u3042\u3044","song"),b"SONG")
+        self.assertEqual(display_title("\u3042\u3044"),b"UNTITLED")
+        self.assertEqual(display_title("song\x00"),b"SONG?")
+    def test_player_font(self):
+        from tools.generate_player_font import font_bytes
+        font=font_bytes()
+        self.assertEqual(len(font),140*32)
+        self.assertEqual(font[:32],bytes(32))
+        self.assertEqual((ROOT/"player.pce").read_bytes().count(font),1)
     def test_loop_equal(self):
         p,_,_,_,_=build("'H1 @0 L c4 r4\n'H2 @0 L e4 r4")
         self.assertEqual(p[0x800:0x806],p[0x812:0x818])

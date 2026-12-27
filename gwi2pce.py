@@ -1,4 +1,4 @@
-"""Small independent GWI -> native HuC6280 compiler, version 0.06."""
+"""Small independent GWI -> native HuC6280 compiler, version 0.07."""
 from __future__ import annotations
 import argparse
 import math
@@ -12,7 +12,7 @@ import csv
 import wave as wav
 import sys
 
-VERSION = "0.06"
+VERSION = "0.07"
 CPU_CLOCK = Fraction(236250000, 33)
 TICK_RATE = CPU_CLOCK / 32768
 PCM_RATE = CPU_CLOCK / 1024
@@ -774,7 +774,46 @@ def pack_repeats(records,base=0):
         i+=count*size+partial
     return bytes(encoded)
 
-def compile_gwi(text, driver, compress=True, base_dir=None):
+def pad_rom(rom):
+    banks=(len(rom)+BANK_SIZE-1)//BANK_SIZE
+    banks=1 << (banks-1).bit_length()
+    return bytes(rom)+b"\xff"*(banks*BANK_SIZE-len(rom))
+
+def display_title(title, fallback=""):
+    """The built-in font supports printable ASCII; use the file name if needed."""
+    def ascii_title(value):
+        return "".join(c if 32 <= ord(c) < 127 else "?" for c in value.upper()).strip()
+    label=ascii_title(title or "")
+    if not any(c.isalnum() for c in label):
+        label=ascii_title(fallback)
+    return (label if any(c.isalnum() for c in label) else "UNTITLED")[:28].encode("ascii")
+
+def attach_player(rom, driver, player, title, fallback="", autostart=False):
+    # Verify that the player template was assembled against this exact driver.
+    # Only the reserved player stub/IRQ1/reset vectors differ from the HES ROM.
+    if (len(player)!=2*BANK_SIZE
+            or player[:0x700]!=driver[:0x700]
+            or player[0x7fe:BANK_SIZE]!=driver[0x7fe:BANK_SIZE]
+            or driver[0x700:0x7fe]!=b"\xff"*0xfe
+            or player[0x700:0x702]!=b"\x78\xd4"
+            or player[0x720]!=0x48):
+        raise CompileError("player template does not match driver")
+    bank=(len(rom)+BANK_SIZE-1)//BANK_SIZE
+    if bank>=MAX_BANKS:
+        raise CompileError("no room for player bank; use --no-player")
+    pce=bytearray(rom)
+    pce[0x700:0x7fe]=player[0x700:0x7fe]
+    pce[0x7fe]=bank
+    struct.pack_into("<H",pce,0x1ff8,0xe720)
+    struct.pack_into("<H",pce,0x1ffe,0xe700)
+    pce.extend(b"\xff"*(bank*BANK_SIZE-len(pce)))
+    display=bytearray(player[BANK_SIZE:])
+    display[0x1fc0:0x1fc0+29]=display_title(title,fallback).ljust(29,b"\x00")
+    display[0x1fe0]=int(bool(autostart))
+    pce.extend(display)
+    return pad_rom(pce)
+
+def compile_gwi(text, driver, compress=True, base_dir=None, player=None, fallback_title="", autostart=False):
     if len(driver) != 8192 or driver[:1] != b"\x78":
         raise CompileError("invalid driver template")
     clock, waves, pcms, envs, arps, vars_, cars, tracks, title = parse_source(text,base_dir)
@@ -919,13 +958,12 @@ def compile_gwi(text, driver, compress=True, base_dir=None):
     rom[0x7ff]=1 if pcm_keys else 0
     rom[SONG:SONG+len(header)]=header
     rom.extend(data)
-    # HuCard ROM uses power-of-two 8 KiB banks.
-    banks=(len(rom)+BANK_SIZE-1)//BANK_SIZE
-    banks=1 << (banks-1).bit_length()
-    rom.extend(b"\xff"*(banks*BANK_SIZE-len(rom)))
+    # Construct HES from the original audio-only driver and data.
+    audio_rom=pad_rom(rom)
     hes=b"HESM"+bytes([0,0])+struct.pack("<H",0xe000)+bytes([255,248,1,0,0,0,0,0])
-    hes+=b"DATA"+struct.pack("<III",len(rom),0,0)+rom
-    return bytes(rom),hes,trace,tempo,title
+    hes+=b"DATA"+struct.pack("<III",len(audio_rom),0,0)+audio_rom
+    pce=attach_player(rom,driver,player,title,fallback_title,autostart) if player is not None else audio_rom
+    return pce,hes,trace,tempo,title
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -933,9 +971,13 @@ def main():
     parser.add_argument("-o","--output",type=Path)
     parser.add_argument("--version",action="version",version=VERSION)
     parser.add_argument("--no-compress",action="store_true",help="disable native repeat packing")
+    parser.add_argument("--no-player",action="store_true",help="emit a PCE ROM without a display bank")
+    parser.add_argument("--auto-start",action="store_true",help="start PCE playback immediately instead of waiting for RUN")
     args=parser.parse_args()
     try:
-        rom,hes,trace,tempo,title=compile_gwi(args.input.read_text(encoding="utf-8-sig"),Path(__file__).with_name("driver.pce").read_bytes(),compress=not args.no_compress,base_dir=args.input.resolve().parent)
+        template=Path(__file__).with_name("driver.pce")
+        player=None if args.no_player else template.with_name("player.pce").read_bytes()
+        rom,hes,trace,tempo,title=compile_gwi(args.input.read_text(encoding="utf-8-sig"),template.read_bytes(),compress=not args.no_compress,base_dir=args.input.resolve().parent,player=player,fallback_title=args.input.stem,autostart=args.auto_start)
         base=args.output or args.input.with_suffix("")
         base.parent.mkdir(parents=True,exist_ok=True)
         base.with_suffix(".pce").write_bytes(rom)
